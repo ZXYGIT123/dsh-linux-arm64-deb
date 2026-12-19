@@ -48,24 +48,6 @@ const EDITS = [
     ],
   },
 
-  // ---- apps/desktop-publisher/src/desktop-publish-targets.ts ---------------
-  {
-    file: 'apps/desktop-publisher/src/desktop-publish-targets.ts',
-    edits: [
-      {
-        why: 'accept linux-arm64 in publish routes and payload naming',
-        find: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
-        replace: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
-      },
-      {
-        why: 'map linux-arm64 in the workflow record (payload naming only; no community publish workflow exists)',
-        find: `  'linux-x64': '.github/workflows/linux-package.yml',`,
-        replace: `  'linux-x64': '.github/workflows/linux-package.yml',
-  'linux-arm64': '.github/workflows/linux-package.yml',`,
-      },
-    ],
-  },
-
   // ---- apps/desktop/scripts/package-target.ts ------------------------------
   {
     file: 'apps/desktop/scripts/package-target.ts',
@@ -102,6 +84,26 @@ const EDITS = [
   'win-x64': { platform: 'win32', arch: 'x64' },
 } as const satisfies Record<DesktopPackageTargetName, {`,
       },
+      {
+        why: 'reject upload planning for the community linux-arm64 build (no update feed exists)',
+        find: `  const target = TARGETS[targetName]
+  if (target === undefined) {
+    throw new Error(\`desktop upload: unsupported target \${String(targetName)}\`)
+  }`,
+        replace: `  if (targetName === 'linux-arm64') throw new Error('desktop upload: linux-arm64 is a community build without an upload feed')
+  const target = TARGETS[targetName]
+  if (target === undefined) {
+    throw new Error(\`desktop upload: unsupported target \${String(targetName)}\`)
+  }`,
+      },
+      {
+        why: 'reject artifact validation for the community linux-arm64 build',
+        find: `export async function validateDesktopUploadFiles(targetName: DesktopPackageTargetName, options: DesktopUploadPlanOptions) {
+  const target = TARGETS[targetName]`,
+        replace: `export async function validateDesktopUploadFiles(targetName: DesktopPackageTargetName, options: DesktopUploadPlanOptions) {
+  if (targetName === 'linux-arm64') throw new Error('desktop upload: linux-arm64 is a community build without an upload feed')
+  const target = TARGETS[targetName]`,
+      },
     ],
   },
 
@@ -121,6 +123,11 @@ const EDITS = [
   {
     file: 'apps/desktop/scripts/electron-builder-config.mjs',
     edits: [
+      {
+        why: 'unpack the arm64 landlock launcher as well as the x64 one',
+        find: `'**/@deepseek-ai/node-addon-system-linux-x64/bin/landlock-run'`,
+        replace: `'**/@deepseek-ai/node-addon-system-linux-*/bin/landlock-run'`,
+      },
       {
         why: 'package the Linux target as a deb with an explicit maintainer instead of an AppImage',
         find: `    linux: {
