@@ -10,10 +10,13 @@
  * CRLF checkout, partial apply) aborts the build instead of producing a silently
  * mis-patched package.
  *
+ * Upstream 0.3.0 ships a native linux-x64 desktop target; this port extends the
+ * same pipeline to linux-arm64 and neutralizes container-hostile runtime behavior.
+ *
  * Usage: node scripts/apply-linux-overlay.mjs [upstream-root]
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 const UPSTREAM = resolve(process.argv[2] ?? 'upstream')
@@ -21,175 +24,230 @@ const HERE = import.meta.dirname
 const OVERLAY = resolve(HERE, '..', 'overlay')
 
 const EDITS = [
-  // ---- apps/desktop/scripts/package-target.ts -------------------------------
+  // ---- apps/desktop-publisher/src/desktop-auto-update-environment.mjs -------
+  {
+    file: 'apps/desktop-publisher/src/desktop-auto-update-environment.mjs',
+    edits: [
+      {
+        why: 'recognise the linux-arm64 build target',
+        find: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64'])`,
+        replace: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-arm64'])`,
+      },
+    ],
+  },
+
+  // ---- apps/desktop-publisher/src/desktop-auto-update-environment.d.mts -----
+  {
+    file: 'apps/desktop-publisher/src/desktop-auto-update-environment.d.mts',
+    edits: [
+      {
+        why: 'type the linux-arm64 build target',
+        find: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'`,
+        replace: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
+      },
+    ],
+  },
+
+  // ---- apps/desktop-publisher/src/desktop-publish-targets.ts ---------------
+  {
+    file: 'apps/desktop-publisher/src/desktop-publish-targets.ts',
+    edits: [
+      {
+        why: 'accept linux-arm64 in publish routes and payload naming',
+        find: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
+        replace: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
+      },
+      {
+        why: 'map linux-arm64 in the workflow record (payload naming only; no community publish workflow exists)',
+        find: `  'linux-x64': '.github/workflows/linux-package.yml',`,
+        replace: `  'linux-x64': '.github/workflows/linux-package.yml',
+  'linux-arm64': '.github/workflows/linux-package.yml',`,
+      },
+    ],
+  },
+
+  // ---- apps/desktop/scripts/desktop-build-paths.mjs ------------------------
+  {
+    file: 'apps/desktop/scripts/desktop-build-paths.mjs',
+    edits: [
+      {
+        why: 'add linux-arm64 to the supported build targets',
+        find: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
+        replace: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
+      },
+      {
+        why: 'map linux-arm64 to the linux platform and arm64 architecture',
+        find: `    'linux-x64': { platform: 'linux', arch: 'x64' },`,
+        replace: `    'linux-x64': { platform: 'linux', arch: 'x64' },
+    'linux-arm64': { platform: 'linux', arch: 'arm64' },`,
+      },
+      {
+        why: 'locate the linux-arm64 unpacked application directory (electron-builder appends the non-default arch)',
+        find: `  if (target === 'win-x64' || target === 'linux-x64') {
+    const windows = target === 'win-x64'
+    const root = join(artifacts, windows ? 'win-unpacked' : 'linux-unpacked')
+    return { executable: join(root, windows ? 'DeepSeek Harness.exe' : 'deepseek-harness'), resources: join(root, 'resources') }
+  }`,
+        replace: `  if (target === 'win-x64' || target === 'linux-x64' || target === 'linux-arm64') {
+    const windows = target === 'win-x64'
+    const root = join(artifacts, windows ? 'win-unpacked' : target === 'linux-arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked')
+    return { executable: join(root, windows ? 'DeepSeek Harness.exe' : 'deepseek-harness'), resources: join(root, 'resources') }
+  }`,
+      },
+    ],
+  },
+
+  // ---- apps/desktop/scripts/desktop-build-paths.d.mts ----------------------
+  {
+    file: 'apps/desktop/scripts/desktop-build-paths.d.mts',
+    edits: [
+      {
+        why: 'type linux-arm64 as a linux target',
+        find: `  readonly platform: T extends 'linux-x64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'
+  readonly arch: T extends 'mac-arm64' ? 'arm64' : 'x64'`,
+        replace: `  readonly platform: T extends 'linux-x64' | 'linux-arm64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'
+  readonly arch: T extends 'mac-arm64' | 'linux-arm64' ? 'arm64' : 'x64'`,
+      },
+    ],
+  },
+
+  // ---- apps/desktop/scripts/package-target.ts ------------------------------
   {
     file: 'apps/desktop/scripts/package-target.ts',
     edits: [
       {
-        why: 'import the Linux local package environment',
-        find: "import { loadDesktopPackageEnvironment, localMacOSPackageEnvironment, validateDesktopPackageEnvironment } from './desktop-package-environment.mjs'",
-        replace: "import { loadDesktopPackageEnvironment, localLinuxPackageEnvironment, localMacOSPackageEnvironment, validateDesktopPackageEnvironment } from './desktop-package-environment.mjs'",
-      },
-      {
-        why: 'add linux-arm64 to the fixed target name union',
-        find: "export type DesktopPackageTargetName = 'mac-arm64' | 'mac-x64' | 'win-x64'",
-        replace: "export type DesktopPackageTargetName = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-arm64'",
-      },
-      {
-        why: 'allow the linux platform and electron-builder --linux selector',
-        find: `  readonly platform: 'darwin' | 'win32'
-  readonly arch: 'arm64' | 'x64'
-  readonly builderPlatform: '--mac' | '--win'`,
-        replace: `  readonly platform: 'darwin' | 'win32' | 'linux'
-  readonly arch: 'arm64' | 'x64'
-  readonly builderPlatform: '--mac' | '--win' | '--linux'`,
-      },
-      {
         why: 'register the linux-arm64 release target',
-        find: `  'win-x64': {
-    name: 'win-x64',
-    platform: 'win32',
-    arch: 'x64',
-    builderPlatform: '--win',
-    builderArch: '--x64',
-  },
-}`,
-        replace: `  'win-x64': {
-    name: 'win-x64',
-    platform: 'win32',
-    arch: 'x64',
-    builderPlatform: '--win',
-    builderArch: '--x64',
-  },
-  'linux-arm64': {
-    name: 'linux-arm64',
-    platform: 'linux',
-    arch: 'arm64',
-    builderPlatform: '--linux',
-    builderArch: '--arm64',
-  },
-}`,
+        find: `  'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },`,
+        replace: `  'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },
+  'linux-arm64': { name: 'linux-arm64', platform: 'linux', arch: 'arm64', builderPlatform: '--linux', builderArch: '--arm64' },`,
       },
       {
         why: 'reject a linux-arm64 build on a non-Linux-arm64 host',
-        find: `  if (target.platform === 'win32' && (hostPlatform !== 'win32' || hostArch !== 'x64')) {
-    throw new Error('desktop package: win-x64 requires a Windows x64 build host')
+        find: `  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== 'x64')) {
+    throw new Error('desktop package: linux-x64 requires a Linux x64 build host')
   }`,
-        replace: `  if (target.platform === 'win32' && (hostPlatform !== 'win32' || hostArch !== 'x64')) {
-    throw new Error('desktop package: win-x64 requires a Windows x64 build host')
+        replace: `  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== 'x64')) {
+    throw new Error('desktop package: linux-x64 requires a Linux x64 build host')
   }
-  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== 'arm64')) {
+  if (target.platform === 'linux' && target.arch === 'arm64' && (hostPlatform !== 'linux' || hostArch !== 'arm64')) {
     throw new Error('desktop package: linux-arm64 requires a Linux arm64 build host')
   }`,
       },
-      {
-        why: 'select the unsigned Linux package environment',
-        find: `  const environment = target.platform === 'darwin' && invocation.unsigned
-    ? localMacOSPackageEnvironment()
-    : loadDesktopPackageEnvironment(target.platform, process.env, APP_ROOT, {`,
-        replace: `  const environment = target.platform === 'darwin' && invocation.unsigned
-    ? localMacOSPackageEnvironment()
-    : target.platform === 'linux'
-    ? localLinuxPackageEnvironment(process.env)
-    : loadDesktopPackageEnvironment(target.platform, process.env, APP_ROOT, {`,
-      },
     ],
   },
 
-  // ---- apps/desktop/scripts/desktop-package-environment.mjs ----------------
+  // ---- apps/desktop/scripts/desktop-upload-plan.ts -------------------------
   {
-    file: 'apps/desktop/scripts/desktop-package-environment.mjs',
+    file: 'apps/desktop/scripts/desktop-upload-plan.ts',
     edits: [
       {
-        why: 'provide a local unsigned Linux packaging environment',
-        find: `/**
- * Read a machine preset when selected, otherwise the target's required dotenv; no ambient release fallback.`,
-        replace: `/**
- * Select local Linux unsigned build defaults without reading dotenv files or inheriting release settings.
- * The Linux community build is unsigned-only, so no update, policy or signing settings are collected.
- * @param {NodeJS.ProcessEnv} environment Parent environment, retained for build tools and networking.
- * @returns {NodeJS.ProcessEnv} Unsigned build environment with the standard application identifier.
- */
-export function localLinuxPackageEnvironment(environment = process.env) {
-  return {
-    ...Object.fromEntries(Object.entries(environment).filter(([name]) => !AMBIENT_RELEASE_SETTING.test(name))),
-    DSH_DESKTOP_APP_ID: 'com.deepseek.harness',
-    DSH_DESKTOP_UNSIGNED: '1',
-  }
-}
-
-/**
- * Read a machine preset when selected, otherwise the target's required dotenv; no ambient release fallback.`,
-      },
-      {
-        why: 'validate Linux unsigned builds without macOS/Windows signing settings',
-        find: `  resolveDesktopAppId(environment)
-  resolveNpmRegistry(environment)
-  if (target.platform !== 'darwin' || !options.unsigned) resolveDesktopPolicyEnvironment(environment)`,
-        replace: `  resolveDesktopAppId(environment)
-  resolveNpmRegistry(environment)
-  if (target.platform === 'linux') {
-    if (!options.unsigned) throw new Error('desktop package: linux targets support unsigned builds only')
-    return
-  }
-  if (target.platform !== 'darwin' || !options.unsigned) resolveDesktopPolicyEnvironment(environment)`,
+        why: 'keep the target record exhaustive after adding linux-arm64',
+        find: `  'linux-x64': { platform: 'linux', arch: 'x64' },
+  'win-x64': { platform: 'win32', arch: 'x64' },
+} as const satisfies Record<DesktopPackageTargetName, {`,
+        replace: `  'linux-x64': { platform: 'linux', arch: 'x64' },
+  'linux-arm64': { platform: 'linux', arch: 'arm64' },
+  'win-x64': { platform: 'win32', arch: 'x64' },
+} as const satisfies Record<DesktopPackageTargetName, {`,
       },
     ],
   },
 
-  // ---- apps/desktop/scripts/desktop-toolchain-preflight.ts ------------------
+  // ---- apps/desktop/scripts/retain-desktop-ci.ts ---------------------------
   {
-    file: 'apps/desktop/scripts/desktop-toolchain-preflight.ts',
+    file: 'apps/desktop/scripts/retain-desktop-ci.ts',
     edits: [
       {
-        why: 'probe the toolchain for a Linux target as well',
-        find: `export async function probeDesktopToolchain(
-  platform: 'darwin' | 'win32',`,
-        replace: `export async function probeDesktopToolchain(
-  platform: 'darwin' | 'win32' | 'linux',`,
-      },
-      {
-        why: 'accept a Linux target in the required-toolchain gate',
-        find: `export async function requireDesktopToolchain(
-  platform: 'darwin' | 'win32',`,
-        replace: `export async function requireDesktopToolchain(
-  platform: 'darwin' | 'win32' | 'linux',`,
+        why: 'treat linux-arm64 like the linux retention path',
+        find: `  const linux = target === 'linux-x64'`,
+        replace: `  const linux = target === 'linux-x64' || target === 'linux-arm64'`,
       },
     ],
   },
 
-  // ---- apps/desktop/scripts/prepare-runtime.ts ------------------------------
+  // ---- apps/desktop/scripts/electron-builder-config.mjs --------------------
   {
-    file: 'apps/desktop/scripts/prepare-runtime.ts',
+    file: 'apps/desktop/scripts/electron-builder-config.mjs',
     edits: [
       {
-        why: 'locate the extracted Linux Electron executable',
-        find: `  const executable = join(BUILD_PATHS.electron, platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')`,
-        replace: `  const executable = join(BUILD_PATHS.electron, platform === 'win32' ? 'electron.exe' : platform === 'linux' ? 'electron' : 'Electron.app/Contents/MacOS/Electron')`,
+        why: 'package the Linux target as a deb with an explicit maintainer instead of an AppImage',
+        find: `    linux: {
+      executableName: 'deepseek-harness',
+      executableArgs: [],
+      icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
+      category: 'Development',
+      target: ['AppImage'],
+    },`,
+        replace: `    linux: {
+      executableName: 'deepseek-harness',
+      executableArgs: [],
+      icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
+      category: 'Development',
+      maintainer: 'DeepSeek Harness Linux community build <dsh-linux@users.noreply.github.com>',
+      synopsis: 'DeepSeek Harness',
+      description: 'DeepSeek Harness desktop shell with a bundled dsh runtime.',
+      target: ['deb'],
+    },`,
       },
     ],
   },
 
-  // ---- apps/desktop/scripts/prepare-dsh.ts (Office engine probe) ----------
-  // Electron's ASAR filesystem returns null from lstatSync({throwIfNoEntry:false}) instead of
-  // the documented undefined, so LibreOfficeKit's presence probe reports an absent Linux
-  // engine as "installed but incomplete" and aborts every conversion. Restoring Node's
-  // semantics lets the resolver fall back to the bundled WASM engine, as upstream intends
-  // for Linux. See analysis/port-report.md.
+  // ---- apps/desktop/src/main.ts --------------------------------------------
+  // Runtime-only fixes: the shell runs on Linux once packaging succeeds, but three
+  // platform assumptions make the packaged app unusable (see analysis/port-report.md).
+  {
+    file: 'apps/desktop/src/main.ts',
+    edits: [
+      {
+        why: 'never resolve a mandatory-update policy on Linux (its platform whitelist throws)',
+        find: `  const policyConfig = resolveDesktopPolicyConfig(policyInput, !app.isPackaged)`,
+        replace: `  // This build publishes no mandatory-update policy service for Linux, and the policy
+  // implementation only whitelists win32/darwin: never construct it here.
+  const policyConfig = process.platform === 'linux' ? undefined : resolveDesktopPolicyConfig(policyInput, !app.isPackaged)`,
+      },
+      {
+        why: 'hide the update-check menu entry on Linux (electron-updater has no deb feed)',
+        find: `    { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },`,
+        replace: `    ...process.platform === 'linux' ? [] : [{ label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } }],`,
+      },
+      {
+        why: 'skip automatic update/policy checks on Linux',
+        find: `  const automaticCheck = (): void => {
+    if (!quitting) void mandatoryPolicy?.check('foreground-or-resume').catch((error: unknown) => { console.error(error) })`,
+        replace: `  const automaticCheck = (): void => {
+    // No update feed and no policy service exist for this Linux build; both checks could only fail.
+    if (process.platform === 'linux') return
+    if (!quitting) void mandatoryPolicy?.check('foreground-or-resume').catch((error: unknown) => { console.error(error) })`,
+      },
+      {
+        why: 'closing the main window quits on Linux, which has no tray to restore it',
+        find: `      if (quitting || shellInstallerOwnsQuit || sessionEnding) return
+      event.preventDefault()
+      if (updateDialog.isOpen) { updateDialog.focus(); return }`,
+        replace: `      if (quitting || shellInstallerOwnsQuit || sessionEnding) return
+      // Linux has no tray (Windows-only below), so hiding the window would leave a running
+      // process with no way back: closing the main window quits the application there.
+      if (process.platform === 'linux') { quitWithoutConfirmation(); return }
+      event.preventDefault()
+      if (updateDialog.isOpen) { updateDialog.focus(); return }`,
+      },
+    ],
+  },
+
+  // ---- apps/desktop/scripts/prepare-dsh.ts ---------------------------------
+  // Runtime-neutralizing patches, materialized into the production node_modules tree.
   {
     file: 'apps/desktop/scripts/prepare-dsh.ts',
     edits: [
       {
-        why: 'patch the installed LibreOfficeKit lstat presence probe for ASAR semantics',
+        why: 'read runtime directories recursively for the runtime patches',
+        find: `import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'`,
+        replace: `import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'`,
+      },
+      {
+        why: 'define the runtime patch helpers before the manifest reader',
         find: `function manifestVersion(path: string, subject: string): string {`,
         replace: `/**
- * Electron's ASAR filesystem returns null (not undefined) from lstatSync({ throwIfNoEntry: false }),
- * which makes LibreOfficeKit treat an absent Linux engine package as installed-but-incomplete and
- * abort every conversion. Restore the documented Node semantics so the resolver falls back to the
- * bundled WASM engine, which is the engine LibreOfficeKit ships for Linux by default.
- * @param modules - Installed production node_modules directory.
- */
-/**
  * The Office Kit completeness probe treats an Electron ASAR directory entry (lstat -> null)
  * as an installed-but-broken package. Relax it so a missing native kit falls back to WASM.
  * @param modules - Node modules directory holding the packaged Office Kit.
@@ -219,60 +277,7 @@ function patchOfficeKitCompletenessProbe(modules: string): void {
   console.log('desktop runtime: relaxed office kit completeness probe in ' + String(patched) + ' bundle(s)')
 }
 
-function patchOfficeEngineProbe(modules: string): void {
-  const file = join(modules, '@deepseek-ai', 'libreoffice-kit', 'lib', 'index.js')
-  const source = readFileSync(file, 'utf8')
-  const probe = 'lstatSync(join(directory, name), { throwIfNoEntry: false }) !== void 0'
-  if (source.split(probe).length - 1 !== 1) {
-    throw new Error('desktop runtime: LibreOfficeKit engine probe changed; refusing to patch the installed package')
-  }
-  writeFileSync(file, source.replace(probe, 'lstatSync(join(directory, name), { throwIfNoEntry: false }) != null'))
-}
-
-function manifestVersion(path: string, subject: string): string {`,
-      },
-      {
-        why: 'apply the probe fix to the freshly installed runtime before materializing it',
-        find: `    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:install', () => runPnpm(['install', '--prod', '--frozen-lockfile', '--trust-lockfile']))`,
-        replace: `    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:install', () => runPnpm(['install', '--prod', '--frozen-lockfile', '--trust-lockfile']))
-    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:office-engine-probe', async () => {
-      patchOfficeEngineProbe(join(BUILD_ROOT, 'node_modules'))
-      patchOfficeKitCompletenessProbe(join(BUILD_ROOT, 'node_modules'))
-    })`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/prepare-dsh.ts ---------------------------------
-  {
-    file: 'apps/desktop/scripts/prepare-dsh.ts',
-    edits: [
-      {
-        why: 'locate the extracted Linux Electron Node runtime',
-        find: `const NODE = join(BUILD_PATHS.electron, process.platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')`,
-        replace: `const NODE = join(BUILD_PATHS.electron, process.platform === 'win32' ? 'electron.exe' : process.platform === 'linux' ? 'electron' : 'Electron.app/Contents/MacOS/Electron')`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/prepare-dsh.ts (connection network watch) -----
-  // Wayland containers without NetworkManager/D-Bus flap the browser offline/online state.
-  // The client connection aborts its generation on such a hint, so a healthy loopback
-  // connection cycles "reconnecting / connected" every couple of seconds. This payload only
-  // talks to its own Host, so every copy of the client-connection offline listener becomes a
-  // no-op. The patch runs after materialization so nested duplicate copies are covered too.
-  {
-    file: 'apps/desktop/scripts/prepare-dsh.ts',
-    edits: [
-      {
-        why: 'read runtime directories recursively for the connection patch',
-        find: `import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'`,
-        replace: `import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'`,
-      },
-      {
-        why: 'add the connection offline-listener neutralizer',
-        find: `function patchOfficeEngineProbe(modules: string): void {`,
-        replace: `/**
+/**
  * Disable every copy of the browser offline listener in the materialized client-connection
  * bundle. Wayland containers without NetworkManager/D-Bus report spurious offline/online flips,
  * and the connection layer aborts the current generation on any offline hint, so a healthy
@@ -304,7 +309,7 @@ function patchConnectionNetworkWatch(modules: string): void {
         source = source.replace(retryProbe, '$1await failed;\\n$1const reason = ac.signal.reason;\\n$1console.error("[connection] generation ended:", reason && (reason.name || reason.message) ? String(reason.name) + ": " + String(reason.message) + " code=" + String(reason.code) : String(reason));')
         changed = true
       }
-      const failProbe = /\} catch \(error\) \{\s*if \(!ac\.signal\.aborted\) ac\.abort\(error\);\s*\}/
+      const failProbe = /\\} catch \\(error\\) \\{\\s*if \\(!ac\\.signal\\.aborted\\) ac\\.abort\\(error\\);\\s*\\}/
       if (source.match(failProbe) !== null) {
         source = source.replace(failProbe, '} catch (error) {\\n\\t\\t\\t\\t\\t\\tconsole.error("[connection] generation failed:", error && (error.name || error.message) ? String(error.name) + ": " + String(error.message) : String(error), error && error.cause ? "cause=" + String(error.cause) : "");\\n\\t\\t\\t\\t\\t\\tif (!ac.signal.aborted) ac.abort(error);\\n\\t\\t\\t\\t\\t}')
         changed = true
@@ -314,7 +319,7 @@ function patchConnectionNetworkWatch(modules: string): void {
         source = source.replace(lostProbe, 'rejectSourceLost(failure);\\n\\t\\t\\t\\t\\t\\tconsole.error("[connection] source lost:", failure && (failure.name || failure.message) ? String(failure.name) + ": " + String(failure.message) : String(failure), failure && failure.cause ? "cause=" + String(failure.cause) : "");')
         changed = true
       }
-      const releaseProbe = /(const releaseOwner = \(current\) => \{\s*if \(owner !== current\) return;)/
+      const releaseProbe = /(const releaseOwner = \\(current\\) => \\{\\s*if \\(owner !== current\\) return;)/
       if (source.match(releaseProbe) !== null) {
         source = source.replace(releaseProbe, '$1\\n\\t\\t\\t\\tconsole.trace("[connection] owner released");')
         changed = true
@@ -364,7 +369,7 @@ function patchGatewayCloseLog(modules: string): void {
       if (entry.isDirectory()) { visit(path); continue }
       if (!entry.isFile() || !path.includes('dsh-api-gateway') || !path.endsWith('.js')) continue
       const source = readFileSync(path, 'utf8')
-      const probe = /const closed = \(\) => \{\s*(socket\.removeEventListener\("open", opened\);)/
+      const probe = /const closed = \\(\\) => \\{\\s*(socket\\.removeEventListener\\("open", opened\\);)/
       if (source.match(probe) === null) continue
       writeFileSync(path, source.replace(probe, 'const closed = (event) => {\\n\\t\\t\\t\\t\\t\\tconsole.error("[api-gateway] websocket closed: code=" + event.code + " reason=" + event.reason);\\n\\t\\t\\t\\t\\t\\t$1'))
       patched += 1
@@ -374,21 +379,23 @@ function patchGatewayCloseLog(modules: string): void {
   console.log('desktop runtime: added websocket close diagnostics to ' + String(patched) + ' gateway bundle(s)')
 }
 
-function patchOfficeEngineProbe(modules: string): void {`,
+function manifestVersion(path: string, subject: string): string {`,
       },
       {
-        why: 'apply the offline-listener fix to the materialized runtime',
-        find: `    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:materialize-modules', async () => {
-      cpSync(modules, join(DSH_OUTPUT_ROOT, 'node_modules'), {
-        recursive: true, dereference: true,
-        filter: source => desktopRuntimeFileExclusion(relative(modules, source), target, officeEngine) === undefined,
-      })
+        why: 'relax the Office Kit completeness probe right after the production install',
+        find: `    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:install', () => runPnpm(['install', '--prod', '--frozen-lockfile', '--trust-lockfile']))`,
+        replace: `    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:install', () => runPnpm(['install', '--prod', '--frozen-lockfile', '--trust-lockfile']))
+    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:office-kit-probe', async () => {
+      patchOfficeKitCompletenessProbe(join(BUILD_ROOT, 'node_modules'))
     })`,
-        replace: `    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:materialize-modules', async () => {
-      cpSync(modules, join(DSH_OUTPUT_ROOT, 'node_modules'), {
-        recursive: true, dereference: true,
-        filter: source => desktopRuntimeFileExclusion(relative(modules, source), target, officeEngine) === undefined,
-      })
+      },
+      {
+        why: 'neutralize container-hostile connection behavior in the materialized runtime',
+        find: `        }, join(DSH_OUTPUT_ROOT, 'node_modules', 'sharp'), BUILD_PATHS.downloads)
+      }
+    })`,
+        replace: `        }, join(DSH_OUTPUT_ROOT, 'node_modules', 'sharp'), BUILD_PATHS.downloads)
+      }
     })
     await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:connection-network-watch', async () => {
       patchConnectionNetworkWatch(join(DSH_OUTPUT_ROOT, 'node_modules'))
@@ -396,229 +403,6 @@ function patchOfficeEngineProbe(modules: string): void {`,
       patchGatewayCloseLog(join(DSH_OUTPUT_ROOT, 'node_modules'))
       patchOfficeKitCompletenessProbe(join(DSH_OUTPUT_ROOT, 'node_modules'))
     })`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/desktop-auto-update-environment.mjs -------------
-  {
-    file: 'apps/desktop/scripts/desktop-auto-update-environment.mjs',
-    edits: [
-      {
-        why: 'recognise the linux-arm64 build record target',
-        find: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64'])`,
-        replace: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-arm64'])`,
-      },
-    ],
-  },
-  {
-    file: 'apps/desktop/scripts/desktop-auto-update-environment.d.mts',
-    edits: [
-      {
-        why: 'type the linux-arm64 build record target',
-        find: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64'`,
-        replace: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-arm64'`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/src/web-document.ts ------------------------------------
-  // The Host launch URL is exchanged for a cookie with a bare `fetch`. Inside Android-hosted
-  // Wayland containers that fetch can resolve through an unexpected network path and never
-  // see the 303 + Set-Cookie reply, so the desktop shell aborts with
-  // "Desktop Host authentication failed". Use Node's http client and dial 127.0.0.1 directly.
-  {
-    file: 'apps/desktop/src/web-document.ts',
-    edits: [
-      {
-        why: 'import the Node HTTP client used for the Host handshake',
-        find: `import { extname, resolve, sep } from 'node:path'`,
-        replace: `import { request as httpRequest } from 'node:http'
-import { extname, resolve, sep } from 'node:path'`,
-      },
-      {
-        why: 'exchange the Host launch URL without relying on the global fetch stack',
-        find: `export async function authenticateWebHost(url: string): Promise<string> {
-  const response = await fetch(url, { redirect: 'manual' })
-  const cookie = response.headers.get('set-cookie')
-  await response.body?.cancel()
-  if (response.status !== 303 || cookie === null) throw new Error('Desktop Host authentication failed')
-  const end = cookie.indexOf(';')
-  return end < 0 ? cookie : cookie.slice(0, end)
-}`,
-        replace: `export async function authenticateWebHost(url: string): Promise<string> {
-  const cookie = await new Promise<string | null>((resolve, reject) => {
-    const target = new URL(url)
-    const request = httpRequest({
-      host: target.hostname,
-      port: target.port === '' ? 80 : Number(target.port),
-      path: target.pathname + target.search,
-      method: 'GET',
-      headers: { host: target.host, connection: 'close' },
-      agent: false,
-    }, (response) => {
-      const header = response.headers['set-cookie']
-      const value = Array.isArray(header) ? header[0] : header
-      response.resume()
-      resolve(response.statusCode === 303 && value !== undefined && value !== null ? value : null)
-    })
-    request.on('error', reject)
-    request.end()
-  })
-  if (cookie === null) throw new Error('Desktop Host authentication failed')
-  const end = cookie.indexOf(';')
-  return end < 0 ? cookie : cookie.slice(0, end)
-}`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/src/main.ts -------------------------------------------
-  // Runtime-only fixes: the shell runs on Linux once packaging succeeds, but three
-  // platform assumptions make the packaged app unusable (see analysis/port-report.md).
-  {
-    file: 'apps/desktop/src/main.ts',
-    edits: [
-      {
-        why: 'never resolve a mandatory-update policy on Linux (its platform whitelist throws)',
-        find: `  const policyConfig = resolveDesktopPolicyConfig(policyInput, !app.isPackaged)`,
-        replace: `  // This build publishes no mandatory-update policy service for Linux, and the policy
-  // implementation only whitelists win32/darwin: never construct it here.
-  const policyConfig = process.platform === 'linux' ? undefined : resolveDesktopPolicyConfig(policyInput, !app.isPackaged)`,
-      },
-      {
-        why: 'hide the update-check menu entry on Linux (electron-updater has no deb feed)',
-        find: `    { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },`,
-        replace: `    ...process.platform === 'linux' ? [] : [{ label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } }],`,
-      },
-      {
-        why: 'skip automatic update/policy checks on Linux',
-        find: `  const automaticCheck = (): void => {
-    if (!quitting) void mandatoryPolicy?.check('foreground-or-resume').catch((error: unknown) => { console.error(error) })`,
-        replace: `  const automaticCheck = (): void => {
-    // No update feed and no policy service exist for this Linux build; both checks could only fail.
-    if (process.platform === 'linux') return
-    if (!quitting) void mandatoryPolicy?.check('foreground-or-resume').catch((error: unknown) => { console.error(error) })`,
-      },
-      {
-        why: 'closing the main window quits on Linux, which has no tray to restore it',
-        find: `      if (quitting || shellInstallerOwnsQuit || sessionEnding) return
-      event.preventDefault()
-      if (updateDialog.isOpen) { updateDialog.focus(); return }`,
-        replace: `      if (quitting || shellInstallerOwnsQuit || sessionEnding) return
-      // Linux has no tray (Windows-only below), so hiding the window would leave a running
-      // process with no way back: closing the main window quits the application there.
-      if (process.platform === 'linux') { quitWithoutConfirmation(); return }
-      event.preventDefault()
-      if (updateDialog.isOpen) { updateDialog.focus(); return }`,
-      },
-    ],
-  },
-
-  // ---- scripts/libreoffice-packages.mjs ------------------------------------
-  // Linux engines are published per libc (linux-arm64-glibc / linux-arm64-musl); the
-  // plain platform-arch lookup would silently select WASM and then drop the native
-  // engine from the packaged runtime.
-  {
-    file: 'scripts/libreoffice-packages.mjs',
-    edits: [
-      {
-        why: 'select the installed Linux engine variant instead of falling back to WASM',
-        find: `export function selectOfficeEngine(manifest, target) {
-  const native = \`\${target.platform}-\${target.arch}\`
-  return Object.hasOwn(manifest.optionalDependencies ?? {}, \`@deepseek-ai/libreoffice-kit-\${native}\`) ? native : 'wasm'
-}`,
-        replace: `export function selectOfficeEngine(manifest, target) {
-  const optional = manifest.optionalDependencies ?? {}
-  const native = \`\${target.platform}-\${target.arch}\`
-  if (Object.hasOwn(optional, \`@deepseek-ai/libreoffice-kit-\${native}\`)) return native
-  if (target.platform === 'linux') {
-    // Debian/Ubuntu packages run on glibc; the native engine is preferred when the kit
-    // declares the variant, and WASM remains the portable fallback.
-    for (const variant of [\`\${native}-glibc\`, \`\${native}-musl\`]) {
-      if (Object.hasOwn(optional, \`@deepseek-ai/libreoffice-kit-\${variant}\`)) return variant
-    }
-  }
-  return 'wasm'
-}`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/desktop-upload-plan.ts -------------------------
-  // The upload plan is keyed by the fixed target-name union; the Linux target never uploads,
-  // but the record must stay exhaustive for the aggregate type check.
-  {
-    file: 'apps/desktop/scripts/desktop-upload-plan.ts',
-    edits: [
-      {
-        why: 'keep the fixed-target upload plan exhaustive after adding linux-arm64',
-        find: `  'win-x64': { platform: 'win32', arch: 'x64', os: 'win' },
-} as const satisfies Record<DesktopPackageTargetName, {`,
-        replace: `  'win-x64': { platform: 'win32', arch: 'x64', os: 'win' },
-  'linux-arm64': { platform: 'linux', arch: 'arm64', os: 'linux' },
-} as const satisfies Record<DesktopPackageTargetName, {`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/retain-desktop-ci.ts ---------------------------
-  {
-    file: 'apps/desktop/scripts/retain-desktop-ci.ts',
-    edits: [
-      {
-        why: 'retention only understands the published macOS/Windows targets',
-        find: `  const windows = target === 'win-x64'
-  const platform = windows ? 'win32' : 'darwin'`,
-        replace: `  // The Linux community build publishes no update feed, so it has nothing to retain.
-  if (target === 'linux-arm64') throw new Error('desktop retention: linux-arm64 has no updater release to retain')
-  const windows = target === 'win-x64'
-  const platform = windows ? 'win32' : 'darwin'`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/desktop-publish-targets.ts --------------------
-  {
-    file: 'apps/desktop/scripts/desktop-publish-targets.ts',
-    edits: [
-      {
-        why: 'the retention router only knows the published macOS/Windows targets',
-        find: `const targetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64'])`,
-        replace: `const targetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-arm64'])`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/electron-builder-config.mjs --------------------
-  {
-    file: 'apps/desktop/scripts/electron-builder-config.mjs',
-    edits: [
-      {
-        why: 'Linux builds are unsigned and need no mandatory-update policy service',
-        find: `  const policy = packagesMacOS && unsigned ? undefined : resolveDesktopPolicyEnvironment(env)`,
-        replace: `  const policy = (packagesMacOS && unsigned) || resolvedPlatform === 'linux' ? undefined : resolveDesktopPolicyEnvironment(env)`,
-      },
-      {
-        why: 'Linux builds do not publish electron-updater feeds',
-        find: `  const update = unsigned ? undefined : resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)`,
-        replace: `  const update = unsigned || resolvedPlatform === 'linux' ? undefined : resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)`,
-      },
-      {
-        why: 'package the Linux target as a deb with an explicit executable name and icon',
-        find: `    linux: {
-      category: 'Development',
-      target: ['AppImage'],
-    },`,
-        replace: `    linux: {
-      category: 'Development',
-      target: ['deb'],
-      executableName: 'deepseek-harness',
-      icon: fileURLToPath(new URL('../resources/icon.png', import.meta.url)),
-      maintainer: 'DeepSeek Harness Linux community build <dsh-linux@users.noreply.github.com>',
-      synopsis: 'DeepSeek Harness',
-      description: 'DeepSeek Harness desktop shell with a bundled dsh runtime.',
-    },`,
       },
     ],
   },
@@ -636,8 +420,6 @@ function listOverlayFiles(root) {
   visit(root)
   return files
 }
-
-import { readdirSync } from 'node:fs'
 
 function applyOverlay() {
   let copied = 0
