@@ -1,32 +1,27 @@
 # DeepSeek Harness · Linux arm64 桌面版（社区构建）
 
 基于官方开源仓库 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 的
-`dsh-v0.2.1-rc.3` 源码，在 GitHub Actions 原生 `ubuntu-24.04-arm` 上构建。**非官方发布**，不含任何密钥。
+`dsh-v0.3.0-rc.4` 源码，在 GitHub Actions 原生 `ubuntu-24.04-arm` 上构建。**非官方发布**，不含任何密钥。
 
-## 本版修复：连接状态反复跳（重新连接中 / 连接成功）
+## 本版变化
 
-**现象**：在 Android 托管的 Linux 桌面容器里，界面底部的连接状态每两秒左右在“重新连接中”和
-“连接成功”之间切换，页面跟着抖。
-
-**原因**：客户端连接层把浏览器的 `offline` 事件当作断线理由，会主动中止当前连接并重连。
-这类容器通常跑在 Wayland 上、没有 NetworkManager 和 D-Bus，浏览器的在线状态会误报抖动，
-于是健康的本机连接被反复掐断（日志里表现为固定周期打印 `[connection] connection lost, retry #1`）。
-
-**修复**：构建时在打包进应用的运行时里，把所有客户端连接层的 `offline` 监听器改成空操作，
-只保留 `online` 事件与重连机制。桌面版连接的是本机 Host，系统是否联网不应该影响这条本地连接。
-该改动只作用于 Linux 构建产物，不修改上游源码仓库。
-
-## 另一项调整
-
-启动器默认给应用加上 Chromium 的 `--force-prefers-reduced-motion`，避免低帧率容器里弹窗/下拉
-入场动画被渲染成两三帧的位置跳变。想恢复动画：`DSH_HARNESS_KEEP_ANIMATIONS=1 deepseek-harness`。
+- 跟随上游 `0.3.0-rc.4`。该版本上游首次自带 Linux（x64）打包管线；本社区构建把同一套管线扩展到
+  **linux-arm64**：注册 arm64 目标、按目标架构校验构建主机、输出 `linux-arm64-unpacked` 目录，
+  并把 `node-addon-system-linux-arm64` 的 Landlock 启动器一并从 ASAR 解包。
+- 运行时继续包含社区版容器兼容补丁：
+  - 中和浏览器 `offline` 事件对本地连接的误判（Wayland 容器无 NetworkManager/D-Bus 时状态抖动）；
+  - 放宽网关 WebSocket 心跳淘汰阈值，避免 CPU 饥饿时误踢本机回环连接；
+  - 修复 Electron ASAR 环境下 Office Kit 完整性探测（`lstatSync` 返回 `null` 被误判为已损坏）；
+  - 保留连接断开链路诊断日志（`[connection]` / `[api-gateway]`）。
+- 启动器默认附加 `--force-prefers-reduced-motion`，避免低帧率环境里弹窗/下拉入场动画跳变；
+  需要恢复动画可设置 `DSH_HARNESS_KEEP_ANIMATIONS=1`。
 
 ## 下载
 
 | 文件 | 说明 |
 | --- | --- |
 | `deepseek-harness_*_arm64.deb` | 安装包（arm64 / aarch64，Debian/Ubuntu） |
-| `smoke-test-desktop.png` | CI 内 `apt install` 后真实启动的截图（Xvfb） |
+| `desktop.png` | CI 内 `apt install` 后真实启动的截图（Xvfb） |
 
 ## 安装 / 升级
 
@@ -42,12 +37,12 @@ sudo apt purge deepseek-harness
 
 ## 已知限制
 
-- **未签名**：请核对构建日志中的 SHA-256。
-- **不参与自动更新**：上游 updater 仅覆盖 macOS/Windows；本构建隐藏“检查更新”并跳过自动检查。
-- **Office 使用内置 WASM 引擎**：与上游 Linux CLI 默认行为一致。
-- **仅 arm64**；系统库按 Ubuntu 24.04/Debian 13 的 `t64` 包名声明。
+- **未签名**：请核对构建日志/发布页中的 SHA-256。
+- **不参与自动更新**：无更新源，隐藏“检查更新”并跳过自动检查。
+- **仅 arm64**；系统库按 Ubuntu 24.04 / Debian 13 的 `t64` 包名声明。
 - 无托盘：关闭主窗口即退出。
 - 无 GPU 的虚拟机/容器里如遇 GPU 进程崩溃，可用 `deepseek-harness --disable-gpu` 启动。
+- 桌面壳与内置 Office 引擎沿用上游 Linux 实现；本仓库仅做 arm64 移植与上述运行时修补。
 
 ## 构建来源
 
