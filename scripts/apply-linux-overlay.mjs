@@ -24,30 +24,6 @@ const HERE = import.meta.dirname
 const OVERLAY = resolve(HERE, '..', 'overlay')
 
 const EDITS = [
-  // ---- apps/desktop-publisher/src/desktop-auto-update-environment.mjs -------
-  {
-    file: 'apps/desktop-publisher/src/desktop-auto-update-environment.mjs',
-    edits: [
-      {
-        why: 'recognise the linux-arm64 build target',
-        find: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64'])`,
-        replace: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-arm64'])`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop-publisher/src/desktop-auto-update-environment.d.mts -----
-  {
-    file: 'apps/desktop-publisher/src/desktop-auto-update-environment.d.mts',
-    edits: [
-      {
-        why: 'type the linux-arm64 build target',
-        find: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'`,
-        replace: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
-      },
-    ],
-  },
-
   // ---- apps/desktop/scripts/package-target.ts ------------------------------
   {
     file: 'apps/desktop/scripts/package-target.ts',
@@ -57,6 +33,24 @@ const EDITS = [
         find: `  'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },`,
         replace: `  'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },
   'linux-arm64': { name: 'linux-arm64', platform: 'linux', arch: 'arm64', builderPlatform: '--linux', builderArch: '--arm64' },`,
+      },
+      {
+        why: 'signed release records never name the community linux-arm64 target (writeReleaseRecord)',
+        find: `): void {
+  const desktopVersion = packageVersion(join(APP_ROOT, 'package.json'), 'desktop package')`,
+        replace: `): void {
+  // Only signed release builds write updater records; the community linux-arm64 build does not.
+  if (target.name === 'linux-arm64') throw new Error('desktop package: linux-arm64 writes no updater release record')
+  const desktopVersion = packageVersion(join(APP_ROOT, 'package.json'), 'desktop package')`,
+      },
+      {
+        why: 'signed release records never name the community linux-arm64 target (packageTarget cleanup)',
+        find: `  if (!invocation.prepareOnly && !invocation.unsigned && !invocation.skipNotarization) {
+    const releaseRecordPath = join(buildPaths.artifacts, desktopBuildRecordFilename(target.name))`,
+        replace: `  if (!invocation.prepareOnly && !invocation.unsigned && !invocation.skipNotarization) {
+    // This branch runs for signed release builds only; the community linux-arm64 build is unsigned.
+    if (target.name === 'linux-arm64') throw new Error('desktop package: linux-arm64 writes no updater release record')
+    const releaseRecordPath = join(buildPaths.artifacts, desktopBuildRecordFilename(target.name))`,
       },
       {
         why: 'reject a linux-arm64 build on a non-Linux-arm64 host',
@@ -112,9 +106,22 @@ const EDITS = [
     file: 'apps/desktop/scripts/retain-desktop-ci.ts',
     edits: [
       {
-        why: 'treat linux-arm64 like the linux retention path',
-        find: `  const linux = target === 'linux-x64'`,
-        replace: `  const linux = target === 'linux-x64' || target === 'linux-arm64'`,
+        why: 'the retention runner routes only the published macOS/Windows/Linux-x64 targets',
+        find: `export function resolveDesktopRetentionRunner(env: NodeJS.ProcessEnv): string {
+  const target = resolveDesktopBuildTarget(env)`,
+        replace: `export function resolveDesktopRetentionRunner(env: NodeJS.ProcessEnv): string {
+  const target = resolveDesktopBuildTarget(env)
+  // The community linux-arm64 build publishes no update feed and has no runner route.
+  if (target === 'linux-arm64') throw new Error('desktop retention: linux-arm64 has no updater release to retain')`,
+      },
+      {
+        why: 'the community linux-arm64 build retains no updater release',
+        find: `  const windows = target === 'win-x64'
+  const linux = target === 'linux-x64'`,
+        replace: `  // The community linux-arm64 build publishes no update feed and retains nothing.
+  if (target === 'linux-arm64') throw new Error('desktop retention: linux-arm64 has no updater release to retain')
+  const windows = target === 'win-x64'
+  const linux = target === 'linux-x64'`,
       },
     ],
   },
@@ -147,6 +154,22 @@ const EDITS = [
       description: 'DeepSeek Harness desktop shell with a bundled dsh runtime.',
       target: ['deb'],
     },`,
+      },
+    ],
+  },
+
+  // ---- apps/desktop/scripts/desktop-edgeone.ts -----------------------------
+  {
+    file: 'apps/desktop/scripts/desktop-edgeone.ts',
+    edits: [
+      {
+        why: 'the community linux-arm64 build has no production installer to purge',
+        find: `  if (resolveDesktopAutoUpdateEnvironment(env) !== 'production') throw new DesktopPurgeError('desktop purge: production is required')
+  const { platform, arch } = desktopTargetPlatform(target)`,
+        replace: `  if (resolveDesktopAutoUpdateEnvironment(env) !== 'production') throw new DesktopPurgeError('desktop purge: production is required')
+  // The community linux-arm64 build has no production installer or CDN entry to purge.
+  if (target === 'linux-arm64') throw new DesktopPurgeError('desktop purge: linux-arm64 is a community build without an upload feed')
+  const { platform, arch } = desktopTargetPlatform(target)`,
       },
     ],
   },
