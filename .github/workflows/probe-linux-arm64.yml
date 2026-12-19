@@ -63,7 +63,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential python3 pkg-config libc6-dev ca-certificates
 
-      - name: Install Node.js and pnpm
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+
+      - name: Install pnpm
         run: |
           node --version
           npm install -g pnpm@11.28.5
@@ -72,19 +77,19 @@ jobs:
         working-directory: upstream
         run: pnpm install --frozen-lockfile
 
-      - name: Aggregate build with the official profile
+      - name: Aggregate build with the local profile
         working-directory: upstream
         run: |
           set -o pipefail
           mkdir -p ../evidence
-          pnpm run build:official 2>&1 | tee ../evidence/build-official.log
-          tail -20 ../evidence/build-official.log
+          pnpm run build --profile local 2>&1 | tee ../evidence/build-local.log
+          tail -20 ../evidence/build-local.log
 
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: probe-build-log
-          path: evidence/build-official.log
+          path: evidence/build-local.log
           if-no-files-found: warn
           retention-days: 14
