@@ -409,6 +409,7 @@ function manifestVersion(path: string, subject: string): string {`,
 ]
 
 function listOverlayFiles(root) {
+  if (!existsSync(root)) return []
   const files = []
   const visit = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
