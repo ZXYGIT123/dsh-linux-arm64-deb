@@ -14,7 +14,7 @@ on:
         description: 'Upstream deepseek-ai/deepseek-harness tag or commit to build'
         type: string
         required: false
-        default: 'dsh-v0.2.1-rc.3'
+        default: 'dsh-v0.3.0-rc.4'
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: deepseek-ai/deepseek-harness
-          ref: ${{ inputs.upstream_ref || 'dsh-v0.2.1-rc.3' }}
+          ref: ${{ inputs.upstream_ref || 'dsh-v0.3.0-rc.4' }}
           path: upstream
           fetch-depth: 1
           persist-credentials: false
