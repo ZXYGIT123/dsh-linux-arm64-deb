@@ -66,51 +66,6 @@ const EDITS = [
     ],
   },
 
-  // ---- apps/desktop/scripts/desktop-build-paths.mjs ------------------------
-  {
-    file: 'apps/desktop/scripts/desktop-build-paths.mjs',
-    edits: [
-      {
-        why: 'add linux-arm64 to the supported build targets',
-        find: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
-        replace: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
-      },
-      {
-        why: 'map linux-arm64 to the linux platform and arm64 architecture',
-        find: `    'linux-x64': { platform: 'linux', arch: 'x64' },`,
-        replace: `    'linux-x64': { platform: 'linux', arch: 'x64' },
-    'linux-arm64': { platform: 'linux', arch: 'arm64' },`,
-      },
-      {
-        why: 'locate the linux-arm64 unpacked application directory (electron-builder appends the non-default arch)',
-        find: `  if (target === 'win-x64' || target === 'linux-x64') {
-    const windows = target === 'win-x64'
-    const root = join(artifacts, windows ? 'win-unpacked' : 'linux-unpacked')
-    return { executable: join(root, windows ? 'DeepSeek Harness.exe' : 'deepseek-harness'), resources: join(root, 'resources') }
-  }`,
-        replace: `  if (target === 'win-x64' || target === 'linux-x64' || target === 'linux-arm64') {
-    const windows = target === 'win-x64'
-    const root = join(artifacts, windows ? 'win-unpacked' : target === 'linux-arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked')
-    return { executable: join(root, windows ? 'DeepSeek Harness.exe' : 'deepseek-harness'), resources: join(root, 'resources') }
-  }`,
-      },
-    ],
-  },
-
-  // ---- apps/desktop/scripts/desktop-build-paths.d.mts ----------------------
-  {
-    file: 'apps/desktop/scripts/desktop-build-paths.d.mts',
-    edits: [
-      {
-        why: 'type linux-arm64 as a linux target',
-        find: `  readonly platform: T extends 'linux-x64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'
-  readonly arch: T extends 'mac-arm64' ? 'arm64' : 'x64'`,
-        replace: `  readonly platform: T extends 'linux-x64' | 'linux-arm64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'
-  readonly arch: T extends 'mac-arm64' | 'linux-arm64' ? 'arm64' : 'x64'`,
-      },
-    ],
-  },
-
   // ---- apps/desktop/scripts/package-target.ts ------------------------------
   {
     file: 'apps/desktop/scripts/package-target.ts',
@@ -126,11 +81,8 @@ const EDITS = [
         find: `  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== 'x64')) {
     throw new Error('desktop package: linux-x64 requires a Linux x64 build host')
   }`,
-        replace: `  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== 'x64')) {
-    throw new Error('desktop package: linux-x64 requires a Linux x64 build host')
-  }
-  if (target.platform === 'linux' && target.arch === 'arm64' && (hostPlatform !== 'linux' || hostArch !== 'arm64')) {
-    throw new Error('desktop package: linux-arm64 requires a Linux arm64 build host')
+        replace: `  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== target.arch)) {
+    throw new Error(\`desktop package: \${target.name} requires a Linux \${target.arch} build host\`)
   }`,
       },
     ],
