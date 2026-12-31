@@ -69,34 +69,67 @@ const EDITS = [
     file: 'apps/desktop/scripts/desktop-upload-plan.ts',
     edits: [
       {
-        why: 'keep the target record exhaustive after adding linux-arm64',
-        find: `  'linux-x64': { platform: 'linux', arch: 'x64' },
-  'win-x64': { platform: 'win32', arch: 'x64' },
-} as const satisfies Record<DesktopPackageTargetName, {`,
-        replace: `  'linux-x64': { platform: 'linux', arch: 'x64' },
-  'linux-arm64': { platform: 'linux', arch: 'arm64' },
-  'win-x64': { platform: 'win32', arch: 'x64' },
-} as const satisfies Record<DesktopPackageTargetName, {`,
-      },
-      {
         why: 'reject upload planning for the community linux-arm64 build (no update feed exists)',
-        find: `  const target = TARGETS[targetName]
-  if (target === undefined) {
-    throw new Error(\`desktop upload: unsupported target \${String(targetName)}\`)
-  }`,
-        replace: `  if (targetName === 'linux-arm64') throw new Error('desktop upload: linux-arm64 is a community build without an upload feed')
-  const target = TARGETS[targetName]
-  if (target === undefined) {
-    throw new Error(\`desktop upload: unsupported target \${String(targetName)}\`)
-  }`,
+        find: `export async function createDesktopUploadPlan(
+  targetName: DesktopPackageTargetName,
+  options: DesktopUploadPlanOptions = {},
+): Promise<DesktopUploadPlan> {`,
+        replace: `export async function createDesktopUploadPlan(
+  targetName: DesktopPackageTargetName,
+  options: DesktopUploadPlanOptions = {},
+): Promise<DesktopUploadPlan> {
+  if (targetName === 'linux-arm64') throw new Error('desktop upload: linux-arm64 is a community build without an upload feed')`,
       },
       {
         why: 'reject artifact validation for the community linux-arm64 build',
-        find: `export async function validateDesktopUploadFiles(targetName: DesktopPackageTargetName, options: DesktopUploadPlanOptions) {
-  const target = TARGETS[targetName]`,
+        find: `export async function validateDesktopUploadFiles(targetName: DesktopPackageTargetName, options: DesktopUploadPlanOptions) {`,
         replace: `export async function validateDesktopUploadFiles(targetName: DesktopPackageTargetName, options: DesktopUploadPlanOptions) {
-  if (targetName === 'linux-arm64') throw new Error('desktop upload: linux-arm64 is a community build without an upload feed')
-  const target = TARGETS[targetName]`,
+  if (targetName === 'linux-arm64') throw new Error('desktop upload: linux-arm64 is a community build without an upload feed')`,
+      },
+      {
+        why: 'narrow the validated upload target to the updater target union',
+        find: `  const target = desktopTargetPlatform(targetName)
+  const environment = options.environment ?? process.env`,
+        replace: `  const uploadTarget = targetName as Exclude<DesktopPackageTargetName, 'linux-arm64'>
+  const target = desktopTargetPlatform(uploadTarget)
+  const environment = options.environment ?? process.env`,
+      },
+      {
+        why: 'use the narrowed upload target for build paths',
+        find: `  const artifactsRoot = options.artifactsRoot ?? desktopTargetBuildPaths(targetName).artifacts`,
+        replace: `  const artifactsRoot = options.artifactsRoot ?? desktopTargetBuildPaths(uploadTarget).artifacts`,
+      },
+      {
+        why: 'use the narrowed upload target for the completion record name',
+        find: `    join(artifactsRoot, desktopBuildRecordFilename(targetName)),`,
+        replace: `    join(artifactsRoot, desktopBuildRecordFilename(uploadTarget)),`,
+      },
+      {
+        why: 'use the narrowed upload target for the updater payload name',
+        find: `desktopUpdatePayloadFilename(buildVersion, targetName)`,
+        replace: `desktopUpdatePayloadFilename(buildVersion, uploadTarget)`,
+      },
+      {
+        why: 'use the narrowed upload target for the fixed installer filename',
+        find: `  const latestFilename = options.latest ? desktopLatestInstallerFilename(targetName) : ''`,
+        replace: `  const latestFilename = options.latest ? desktopLatestInstallerFilename(uploadTarget) : ''`,
+      },
+      {
+        why: 'narrow the target before passing it to the update-target helpers',
+        find: `  const target = desktopTargetPlatform(targetName)
+  const update = resolveDesktopUploadConfig(options.environment ?? process.env, target.platform, target.arch)`,
+        replace: `  const uploadTarget = targetName as Exclude<DesktopPackageTargetName, 'linux-arm64'>
+  const target = desktopTargetPlatform(uploadTarget)
+  const update = resolveDesktopUploadConfig(options.environment ?? process.env, target.platform, target.arch)`,
+      },
+      {
+        why: 'use the narrowed upload target in the returned upload plan',
+        find: `    environment: update.environment,
+    target: targetName,
+    version: buildVersion,`,
+        replace: `    environment: update.environment,
+    target: uploadTarget,
+    version: buildVersion,`,
       },
     ],
   },
@@ -116,12 +149,43 @@ const EDITS = [
       },
       {
         why: 'the community linux-arm64 build retains no updater release',
-        find: `  const windows = target === 'win-x64'
-  const linux = target === 'linux-x64'`,
+        find: `  const linux = target === 'linux-x64'`,
         replace: `  // The community linux-arm64 build publishes no update feed and retains nothing.
   if (target === 'linux-arm64') throw new Error('desktop retention: linux-arm64 has no updater release to retain')
-  const windows = target === 'win-x64'
   const linux = target === 'linux-x64'`,
+      },
+      {
+        why: 'narrow the retained target after the linux-arm64 guard',
+        find: `  const linux = target === 'linux-x64'
+  const { platform } = desktopTargetPlatform(target)`,
+        replace: `  const linux = target === 'linux-x64'
+  const updaterTarget = target as Exclude<typeof target, 'linux-arm64'>
+  const { platform } = desktopTargetPlatform(updaterTarget)`,
+      },
+      {
+        why: 'use the narrowed updater target for build paths',
+        find: `  const paths = desktopTargetBuildPaths(target)`,
+        replace: `  const paths = desktopTargetBuildPaths(updaterTarget)`,
+      },
+      {
+        why: 'use the narrowed updater target for the completion record filename',
+        find: `  names = [...release.artifacts.map(file => file.filename), desktopBuildRecordFilename(target)]`,
+        replace: `  names = [...release.artifacts.map(file => file.filename), desktopBuildRecordFilename(updaterTarget)]`,
+      },
+      {
+        why: 'use the narrowed updater target for the signed record filenames',
+        find: `desktopBuildRecordFilename(target), desktopUpdateMetadataFilename(version, platform, source.channel)`,
+        replace: `desktopBuildRecordFilename(updaterTarget), desktopUpdateMetadataFilename(version, platform, source.channel)`,
+      },
+      {
+        why: 'use the narrowed updater target in the retained source identity',
+        find: `    runnerName: required(env, 'RUNNER_NAME'), target, preset, productVersion: product.version, version,`,
+        replace: `    runnerName: required(env, 'RUNNER_NAME'), target: updaterTarget, preset, productVersion: product.version, version,`,
+      },
+      {
+        why: 'use the narrowed updater target when validating the retained release',
+        find: `      const release = await validateDesktopUploadFiles(target, {`,
+        replace: `      const release = await validateDesktopUploadFiles(updaterTarget, {`,
       },
     ],
   },
@@ -138,6 +202,7 @@ const EDITS = [
       {
         why: 'package the Linux target as a deb with an explicit maintainer instead of an AppImage',
         find: `    linux: {
+      syncDesktopName: true,
       executableName: 'deepseek-harness',
       executableArgs: [],
       icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
@@ -145,6 +210,7 @@ const EDITS = [
       target: ['AppImage'],
     },`,
         replace: `    linux: {
+      syncDesktopName: true,
       executableName: 'deepseek-harness',
       executableArgs: [],
       icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
@@ -169,7 +235,19 @@ const EDITS = [
         replace: `  if (resolveDesktopAutoUpdateEnvironment(env) !== 'production') throw new DesktopPurgeError('desktop purge: production is required')
   // The community linux-arm64 build has no production installer or CDN entry to purge.
   if (target === 'linux-arm64') throw new DesktopPurgeError('desktop purge: linux-arm64 is a community build without an upload feed')
-  const { platform, arch } = desktopTargetPlatform(target)`,
+  const updaterTarget = target as Exclude<DesktopPackageTargetName, 'linux-arm64'>
+  const { platform, arch } = desktopTargetPlatform(updaterTarget)`,
+      },
+      {
+        why: 'use the narrowed updater target for the purge URL',
+        find: `  const zoneId = requiredEnvironmentValue(env, 'DOWNLOAD_PROD_EO_ZONE_ID')
+  if (!/^zone-[a-z0-9]+$/u.test(zoneId)) throw new DesktopPurgeError('desktop purge: DOWNLOAD_PROD_EO_ZONE_ID must name one EO zone')
+  return {
+    zoneId, publicUrl: publicUrl ?? \`\${update.origin}/desktop/\${desktopLatestInstallerFilename(target)}\`,`,
+        replace: `  const zoneId = requiredEnvironmentValue(env, 'DOWNLOAD_PROD_EO_ZONE_ID')
+  if (!/^zone-[a-z0-9]+$/u.test(zoneId)) throw new DesktopPurgeError('desktop purge: DOWNLOAD_PROD_EO_ZONE_ID must name one EO zone')
+  return {
+    zoneId, publicUrl: publicUrl ?? \`\${update.origin}/desktop/\${desktopLatestInstallerFilename(updaterTarget)}\`,`,
       },
     ],
   },
@@ -264,12 +342,23 @@ function patchOfficeKitCompletenessProbe(modules: string): void {
  * bundle. Wayland containers without NetworkManager/D-Bus report spurious offline/online flips,
  * and the connection layer aborts the current generation on any offline hint, so a healthy
  * local connection would cycle through "reconnecting / connected" indefinitely.
+ *
+ * The 0.3.x bundles are esbuild output (double-quoted, multi-line); 0.4.x ships a terser-style
+ * single-line module with template-literal strings. Both spellings are handled and the patch
+ * reports how many bundles it actually touched.
  * @param modules - Materialized production node_modules directory.
  */
 function patchConnectionNetworkWatch(modules: string): void {
   let scanned = 0
   let offlinePatched = 0
   let filesTouched = 0
+  const BT = String.fromCharCode(96)
+  const offlineProbes = [
+    'browser.addEventListener("offline", offline);',
+    "browser.addEventListener('offline', offline);",
+    'browser.addEventListener(' + BT + 'offline' + BT + ',offline);',
+    'browser.addEventListener(' + BT + 'offline' + BT + ', offline);',
+  ]
   const visit = (directory: string): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name)
@@ -279,31 +368,44 @@ function patchConnectionNetworkWatch(modules: string): void {
       scanned += 1
       let source = readFileSync(path, 'utf8')
       let changed = false
-      for (const probe of ['browser.addEventListener("offline", offline);', "browser.addEventListener('offline', offline);"]) {
-        if (source.split(probe).length - 1 === 1) {
-          source = source.replace(probe, probe.replace(', offline);', ', () => {});'))
-          offlinePatched += 1
-          changed = true
-        }
+      for (const probe of offlineProbes) {
+        if (source.split(probe).length - 1 !== 1) continue
+        const noop = probe.endsWith(', offline);') ? probe.slice(0, -', offline);'.length) + ', () => {});'
+          : probe.endsWith(',offline);') ? probe.slice(0, -',offline);'.length) + ',()=>{});'
+          : probe
+        source = source.replace(probe, noop)
+        offlinePatched += 1
+        changed = true
       }
+      // Multi-line (0.3.x) diagnostic: report why a generation ended.
       const retryProbe = /(\\n[\\t ]+)await failed;/
       if (source.match(retryProbe) !== null) {
         source = source.replace(retryProbe, '$1await failed;\\n$1const reason = ac.signal.reason;\\n$1console.error("[connection] generation ended:", reason && (reason.name || reason.message) ? String(reason.name) + ": " + String(reason.message) + " code=" + String(reason.code) : String(reason));')
+        changed = true
+      } else if (source.split('await failed;').length - 1 === 1 && !source.includes('generation ended:')) {
+        // Single-line (0.4.x) diagnostic.
+        source = source.replace('await failed;', 'await failed;const reason=ac.signal.reason;console.error("[connection] generation ended:",reason&&(reason.name||reason.message)?String(reason.name)+": "+String(reason.message)+" code="+String(reason.code):String(reason));')
         changed = true
       }
       const failProbe = /\\} catch \\(error\\) \\{\\s*if \\(!ac\\.signal\\.aborted\\) ac\\.abort\\(error\\);\\s*\\}/
       if (source.match(failProbe) !== null) {
         source = source.replace(failProbe, '} catch (error) {\\n\\t\\t\\t\\t\\t\\tconsole.error("[connection] generation failed:", error && (error.name || error.message) ? String(error.name) + ": " + String(error.message) : String(error), error && error.cause ? "cause=" + String(error.cause) : "");\\n\\t\\t\\t\\t\\t\\tif (!ac.signal.aborted) ac.abort(error);\\n\\t\\t\\t\\t\\t}')
         changed = true
+      } else if (source.includes('catch(error){if(!ac.signal.aborted)ac.abort(error)}') && !source.includes('generation failed:')) {
+        source = source.replace('catch(error){if(!ac.signal.aborted)ac.abort(error)}', 'catch(error){console.error("[connection] generation failed:",error&&(error.name||error.message)?String(error.name)+": "+String(error.message):String(error),error&&error.cause?"cause="+String(error.cause):"");if(!ac.signal.aborted)ac.abort(error)}')
+        changed = true
       }
       const lostProbe = 'rejectSourceLost(failure);'
-      if (source.split(lostProbe).length - 1 === 1) {
-        source = source.replace(lostProbe, 'rejectSourceLost(failure);\\n\\t\\t\\t\\t\\t\\tconsole.error("[connection] source lost:", failure && (failure.name || failure.message) ? String(failure.name) + ": " + String(failure.message) : String(failure), failure && failure.cause ? "cause=" + String(failure.cause) : "");')
+      if (source.split(lostProbe).length - 1 === 1 && !source.includes('source lost:')) {
+        source = source.replace(lostProbe, 'rejectSourceLost(failure);console.error("[connection] source lost:",failure&&(failure.name||failure.message)?String(failure.name)+": "+String(failure.message):String(failure),failure&&failure.cause?"cause="+String(failure.cause):"");')
         changed = true
       }
       const releaseProbe = /(const releaseOwner = \\(current\\) => \\{\\s*if \\(owner !== current\\) return;)/
-      if (source.match(releaseProbe) !== null) {
+      if (source.match(releaseProbe) !== null && !source.includes('owner released')) {
         source = source.replace(releaseProbe, '$1\\n\\t\\t\\t\\tconsole.trace("[connection] owner released");')
+        changed = true
+      } else if (source.includes('const releaseOwner=current=>{if(owner!==current)return;') && !source.includes('owner released')) {
+        source = source.replace('const releaseOwner=current=>{if(owner!==current)return;', 'const releaseOwner=current=>{if(owner!==current)return;console.trace("[connection] owner released");')
         changed = true
       }
       if (changed) { writeFileSync(path, source); filesTouched += 1 }
@@ -345,16 +447,21 @@ function patchGatewayHeartbeat(modules: string): void {
  */
 function patchGatewayCloseLog(modules: string): void {
   let patched = 0
+  const BT = String.fromCharCode(96)
   const visit = (directory: string): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name)
       if (entry.isDirectory()) { visit(path); continue }
       if (!entry.isFile() || !path.includes('dsh-api-gateway') || !path.endsWith('.js')) continue
       const source = readFileSync(path, 'utf8')
-      const probe = /const closed = \\(\\) => \\{\\s*(socket\\.removeEventListener\\("open", opened\\);)/
-      if (source.match(probe) === null) continue
-      writeFileSync(path, source.replace(probe, 'const closed = (event) => {\\n\\t\\t\\t\\t\\t\\tconsole.error("[api-gateway] websocket closed: code=" + event.code + " reason=" + event.reason);\\n\\t\\t\\t\\t\\t\\t$1'))
-      patched += 1
+      const probe = /const closed = \\(\\) => \\{\\s*(socket\\.removeEventListener\\("open", opened\\);)/ 
+      if (source.match(probe) !== null && !source.includes('websocket closed:')) {
+        writeFileSync(path, source.replace(probe, 'const closed = (event) => {\\n\\t\\t\\t\\t\\t\\tconsole.error("[api-gateway] websocket closed: code=" + event.code + " reason=" + event.reason);\\n\\t\\t\\t\\t\\t\\t$1'))
+        patched += 1
+      } else if (source.includes('const closed=()=>{socket.removeEventListener(' + BT + 'open' + BT + ',opened);') && !source.includes('websocket closed:')) {
+        writeFileSync(path, source.replace('const closed=()=>{socket.removeEventListener(' + BT + 'open' + BT + ',opened);', 'const closed=(event)=>{console.error("[api-gateway] websocket closed: code="+event.code+" reason="+event.reason);socket.removeEventListener(' + BT + 'open' + BT + ',opened);'))
+        patched += 1
+      }
     }
   }
   visit(modules)
